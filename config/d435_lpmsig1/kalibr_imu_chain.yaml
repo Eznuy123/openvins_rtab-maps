@@ -1,0 +1,71 @@
+%YAML:1.0
+
+imu0:
+  # NOTE: OpenVINS does NOT read T_i_b. The IMU measurements must already be
+  # published in the body frame we want to work in (x forward, y left, z up).
+  # The openzen_driver applies `imu_frame_rotation_rpy` to bring the raw LPMS
+  # axes into that frame - see ov_msckf/launch/d435_lpmsig1.launch.py.
+  T_i_b:
+    - [1.0, 0.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0, 0.0]
+    - [0.0, 0.0, 1.0, 0.0]
+    - [0.0, 0.0, 0.0, 1.0]
+
+  # Noise model of the LPMS-IG1.
+  # MEASURED (2026-11-27) by 45 min static Allan-variance analysis
+  # (d435_lpms/allan_record.py + allan_analyze.py, 100 Hz static recording):
+  #   gyro white-noise density ~1.3-1.5e-4 rad/s/√Hz on x/y (z axis contaminate
+  #   by desk micro-motion up to ~3e-3); accelerometer white-noise ~6-7.5e-4
+  #   m/s²/√Hz; bias-instability plateau ~2-3e-3 m/s² on accel; random walk not
+  #   resolvable within 45 min (very low). Values below keep a safety margin and
+  #   use the worse axis where axes differ.
+  # NOTE: the previous datasheet-grade values (accel 1e-2 / 2e-4, gyro
+  # 3.5e-4 / 5e-6) OVERESTIMATED the accel noise ~15x, which inflated the
+  # zero-velocity chi2 gates enough to accept a moving rig as stationary -
+  # the direct cause of the covariance explosions and the runaway trajectory.
+  # Inflated ~10x over static Allan variance to account for dynamic handheld
+  # vibrations, 100 Hz coning/sculling discretization, ~12 mm IMU die lever-arm,
+  # and wide-range Gyro II failover during >350 deg/s shakes (prevents EKF
+  # overconfidence from chi2-rejecting visual landmarks right after a shake).
+  accelerometer_noise_density: 2.5e-2   # [ m / s^2 / sqrt(Hz) ]
+  accelerometer_random_walk: 1.0e-3     # [ m / s^3 / sqrt(Hz) ]
+  gyroscope_noise_density: 8.0e-3       # [ rad / s / sqrt(Hz) ]
+  gyroscope_random_walk: 5.0e-5         # [ rad / s^2 / sqrt(Hz) ]
+
+  # Topic published by openzen_driver (node namespace /openzen -> /openzen/data)
+  rostopic: "/openzen/data"
+  # NOTE: `time_offset` and `update_rate` below are NOT read by anything in this
+  # setup - they are informational only. The real streaming rate is the unit's
+  # configured rate (settable via the openzen driver `sampling_rate` parameter;
+  # the IG1 supports 5/10/50/100/250/500 Hz), and a measured camera-IMU time
+  # shift goes into `timeshift_cam_imu` in kalibr_imucam_chain.yaml (or is
+  # estimated online via calib_cam_timeoffset). Do not put a calibrated offset here.
+  time_offset: 0.0
+  update_rate: 400.0
+
+  # "calibrated" (same as "kalibr"), "kalibr", "rpng"
+  # Use "calibrated" if you do NOT want to estimate the IMU intrinsics online.
+  model: "kalibr"
+
+  # No IMU intrinsic estimation by default (see estimator_config.yaml).
+  # The values below are the identity / zero calibration of the sensor.
+  Tw:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  R_IMUtoGYRO:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  Ta:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  R_IMUtoACC:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  Tg:
+    - [ 0.0, 0.0, 0.0 ]
+    - [ 0.0, 0.0, 0.0 ]
+    - [ 0.0, 0.0, 0.0 ]

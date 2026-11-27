@@ -1,6 +1,14 @@
 cmake-build-*
 build
 Build
+install
+log
+drivers/realsense/
+d435_lpms/build/
+d435_lpms/install/
+d435_lpms/*.csv
+__pycache__/
+*.pyc
 *.*~
 .idea
 doxgen_generated

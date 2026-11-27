@@ -134,6 +134,9 @@ if (catkin_FOUND AND ENABLE_ROS)
 
 endif ()
 
+# Install helper scripts (camera intrinsics updater, prior-map localizer, loop closer)
+install(PROGRAMS scripts/update_intrinsics.py scripts/map_localizer.py scripts/loop_closer.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+
 add_executable(run_simulation src/run_simulation.cpp)
 target_link_libraries(run_simulation ov_msckf_lib ${thirdparty_libraries})
 install(TARGETS run_simulation

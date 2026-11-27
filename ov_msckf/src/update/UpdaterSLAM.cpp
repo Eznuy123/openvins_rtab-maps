@@ -40,8 +40,10 @@ using namespace ov_core;
 using namespace ov_type;
 using namespace ov_msckf;
 
-UpdaterSLAM::UpdaterSLAM(UpdaterOptions &options_slam, UpdaterOptions &options_aruco, ov_core::FeatureInitializerOptions &feat_init_options)
-    : _options_slam(options_slam), _options_aruco(options_aruco) {
+UpdaterSLAM::UpdaterSLAM(UpdaterOptions &options_slam, UpdaterOptions &options_aruco, ov_core::FeatureInitializerOptions &feat_init_options,
+                         std::shared_ptr<ov_core::DepthBuffer> depth_buffer, bool use_depth, double depth_max_range, double depth_min_valid)
+    : _options_slam(options_slam), _options_aruco(options_aruco), _depth_buffer(depth_buffer), _use_depth(use_depth),
+      _depth_max_range(depth_max_range), _depth_min_valid(depth_min_valid) {
 
   // Save our raw pixel noise squared
   _options_slam.sigma_pix_sq = std::pow(_options_slam.sigma_pix, 2);
@@ -121,17 +123,31 @@ void UpdaterSLAM::delayed_init(std::shared_ptr<State> state, std::vector<std::sh
   auto it1 = feature_vec.begin();
   while (it1 != feature_vec.end()) {
 
+    // Try to seed the feature with a metric position from the depth image
+    // NOTE: this gives the landmark an absolute scale and does not need a baseline
+    bool seeded_from_depth = false;
+    if (_use_depth && _depth_buffer != nullptr) {
+      seeded_from_depth = seed_feature_from_depth(state, *it1, clones_cam);
+    }
+
     // Triangulate the feature and remove if it fails
     bool success_tri = true;
-    if (initializer_feat->config().triangulate_1d) {
-      success_tri = initializer_feat->single_triangulation_1d(*it1, clones_cam);
-    } else {
-      success_tri = initializer_feat->single_triangulation(*it1, clones_cam);
+    if (!seeded_from_depth) {
+      if (initializer_feat->config().triangulate_1d) {
+        success_tri = initializer_feat->single_triangulation_1d(*it1, clones_cam);
+      } else {
+        success_tri = initializer_feat->single_triangulation(*it1, clones_cam);
+      }
     }
 
     // Gauss-newton refine the feature
+    // NOTE: a depth-seeded feature already has a metric position. The refinement
+    // re-triangulates from pixel measurements only (the seed is just its initial
+    // guess) and its max_baseline quality gate rejects the feature outright when
+    // the clone-window baseline is small - exactly the stationary condition the
+    // depth seeding is designed for. So we keep the metric seed as-is for those.
     bool success_refine = true;
-    if (initializer_feat->config().refine_features) {
+    if (initializer_feat->config().refine_features && !seeded_from_depth) {
       success_refine = initializer_feat->single_gaussnewton(*it1, clones_cam);
     }
 
@@ -248,6 +264,62 @@ void UpdaterSLAM::delayed_init(std::shared_ptr<State> state, std::vector<std::sh
     PRINT_ALL("[SLAM-DELAY]: %.4f seconds initialize (%d features)\n", (rT3 - rT2).total_microseconds() * 1e-6, (int)feature_vec.size());
     PRINT_ALL("[SLAM-DELAY]: %.4f seconds total\n", (rT3 - rT1).total_microseconds() * 1e-6);
   }
+}
+
+bool UpdaterSLAM::seed_feature_from_depth(
+    std::shared_ptr<State> state, std::shared_ptr<ov_core::Feature> feat,
+    std::unordered_map<size_t, std::unordered_map<double, ov_core::FeatureInitializer::ClonePose>> &clones_cam) {
+
+  // The depth image is aligned to the colour camera frame, thus only camera 0 can be seeded this way
+  const size_t depth_cam_id = 0;
+  if (feat->timestamps.find(depth_cam_id) == feat->timestamps.end())
+    return false;
+  if (feat->uvs.find(depth_cam_id) == feat->uvs.end() || feat->uvs_norm.find(depth_cam_id) == feat->uvs_norm.end())
+    return false;
+
+  // We use the newest measurement of that camera as the anchor
+  // NOTE: the uvs, uvs_norm and timestamps of a camera are appended together, thus they are parallel
+  const std::vector<double> &timestamps = feat->timestamps.at(depth_cam_id);
+  if (timestamps.empty() || feat->uvs.at(depth_cam_id).empty() || feat->uvs_norm.at(depth_cam_id).empty())
+    return false;
+  double anchor_timestamp = timestamps.back();
+
+  // We need a clone at this time, otherwise we cannot place the point in the global frame
+  if (clones_cam.find(depth_cam_id) == clones_cam.end())
+    return false;
+  if (clones_cam.at(depth_cam_id).find(anchor_timestamp) == clones_cam.at(depth_cam_id).end())
+    return false;
+
+  // Get the pixel and the normalized bearing of the anchor observation
+  const Eigen::VectorXf &uv = feat->uvs.at(depth_cam_id).back();
+  const Eigen::VectorXf &uv_norm = feat->uvs_norm.at(depth_cam_id).back();
+  if (uv.size() < 2 || uv_norm.size() < 2)
+    return false;
+
+  // Get the depth of this pixel (the buffer holds the images which are closest in time)
+  float depth = 0.0f;
+  if (!_depth_buffer->query(anchor_timestamp, uv(0), uv(1), depth, 0.05, _depth_min_valid, _depth_max_range))
+    return false;
+
+  // The depth is the z-coordinate of the point in the camera frame
+  Eigen::Vector3d p_FinA;
+  p_FinA << (double)depth * uv_norm(0), (double)depth * uv_norm(1), (double)depth;
+
+  // Convert the point into the global frame
+  ov_core::FeatureInitializer::ClonePose &anchorclone = clones_cam.at(depth_cam_id).at(anchor_timestamp);
+  Eigen::Vector3d p_FinG = anchorclone.Rot().transpose() * p_FinA + anchorclone.pos();
+
+  // Sanity check that the point is a real point in front of the camera
+  if (!std::isfinite(p_FinG.norm()) || p_FinG.norm() < 1e-3)
+    return false;
+
+  // Store the anchor and the position of the feature
+  feat->anchor_cam_id = (int)depth_cam_id;
+  feat->anchor_clone_timestamp = anchor_timestamp;
+  feat->p_FinA = p_FinA;
+  feat->p_FinG = p_FinG;
+
+  return true;
 }
 
 void UpdaterSLAM::update(std::shared_ptr<State> state, std::vector<std::shared_ptr<Feature>> &feature_vec) {

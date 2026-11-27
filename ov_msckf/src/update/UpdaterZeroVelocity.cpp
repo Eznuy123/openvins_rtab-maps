@@ -217,6 +217,7 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
 
   // Check if the image disparity
   bool disparity_passed = false;
+  bool disparity_rejected_motion = false;
   if (override_with_disparity_check) {
 
     // Get the disparity statistics from this image to the previous
@@ -228,17 +229,49 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
     FeatureHelper::compute_disparity(_db, time0_cam, time1_cam, disp_avg, disp_var, num_features);
 
     // Check if this disparity is enough to be classified as moving
-    disparity_passed = (disp_avg < _zupt_max_disparity && num_features > 20);
-    if (disparity_passed) {
-      PRINT_INFO(CYAN "[ZUPT]: passed disparity (%.3f < %.3f, %d features)\n" RESET, disp_avg, _zupt_max_disparity, (int)num_features);
-    } else {
-      PRINT_DEBUG(YELLOW "[ZUPT]: failed disparity (%.3f > %.3f, %d features)\n" RESET, disp_avg, _zupt_max_disparity, (int)num_features);
+    if (num_features > 20) {
+      if (disp_avg < _zupt_max_disparity) {
+        disparity_passed = true;
+        PRINT_INFO(CYAN "[ZUPT]: passed disparity (%.3f < %.3f, %d features)\n" RESET, disp_avg, _zupt_max_disparity, (int)num_features);
+      } else {
+        disparity_rejected_motion = true;
+        PRINT_DEBUG(YELLOW "[ZUPT]: failed disparity (%.3f > %.3f, %d features)\n" RESET, disp_avg, _zupt_max_disparity, (int)num_features);
+      }
+    }
+  }
+
+  // If the camera clearly sees scene motion, never accept ZUPT (even with inflated IMU noise)
+  if (disparity_rejected_motion) {
+    last_zupt_state_timestamp = 0.0;
+    last_zupt_count = 0;
+    return false;
+  }
+
+  // When visual features are unavailable (e.g. lens occluded when placed on desk),
+  // also check raw orientation-independent IMU stillness so a post-shake attitude/velocity
+  // offset does not prevent resting recovery.
+  bool raw_imu_still = false;
+  if (!disparity_passed && imu_recent.size() >= 3) {
+    Eigen::Vector3d a_mean = Eigen::Vector3d::Zero();
+    double max_w = 0.0;
+    for (const auto &m : imu_recent) {
+      a_mean += (m.am - state->_imu->bias_a());
+      max_w = std::max(max_w, (m.wm - state->_imu->bias_g()).norm());
+    }
+    a_mean /= (double)imu_recent.size();
+    double max_a_dev = 0.0;
+    for (const auto &m : imu_recent) {
+      max_a_dev = std::max(max_a_dev, ((m.am - state->_imu->bias_a()) - a_mean).norm());
+    }
+    if (max_w < 0.02 && max_a_dev < 0.10 && std::abs(a_mean.norm() - _gravity.norm()) < 0.30) {
+      raw_imu_still = true;
     }
   }
 
   // Check if we are currently zero velocity
-  // We need to pass the chi2 and not be above our velocity threshold
-  if (!disparity_passed && (chi2 > _options.chi2_multipler * chi2_check || state->_imu->vel().norm() > _zupt_max_velocity)) {
+  // We need to pass the disparity check, raw IMU desk-stillness, or (chi2 + velocity threshold)
+  if (!disparity_passed && !raw_imu_still &&
+      (chi2 > _options.chi2_multipler * chi2_check || state->_imu->vel().norm() > _zupt_max_velocity)) {
     last_zupt_state_timestamp = 0.0;
     last_zupt_count = 0;
     PRINT_DEBUG(YELLOW "[ZUPT]: rejected |v_IinG| = %.3f (chi2 %.3f > %.3f)\n" RESET, state->_imu->vel().norm(), chi2,
@@ -274,6 +307,16 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
 
     // Finally move the state time forward
     StateHelper::EKFUpdate(state, Hx_order, H, res, R);
+
+    // Directly constrain velocity to zero as well: the IMU-only residual above
+    // only observes [q, bg, ba], leaving any residual velocity from prior motion
+    // untouched when zupt_only_at_beginning is false.
+    std::vector<std::shared_ptr<Type>> Hx_vel = {state->_imu->v()};
+    Eigen::MatrixXd H_vel = Eigen::Matrix3d::Identity();
+    Eigen::VectorXd res_vel = -state->_imu->vel();
+    Eigen::MatrixXd R_vel = std::pow(0.05, 2) * Eigen::Matrix3d::Identity();
+    StateHelper::EKFUpdate(state, Hx_vel, H_vel, res_vel, R_vel);
+
     state->_timestamp = timestamp;
 
   } else {

@@ -153,7 +153,13 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
 
   // Make the updater!
   updaterMSCKF = std::make_shared<UpdaterMSCKF>(params.msckf_options, params.featinit_options);
-  updaterSLAM = std::make_shared<UpdaterSLAM>(params.slam_options, params.aruco_options, params.featinit_options);
+
+  // Create the buffer of depth images (used to seed the SLAM landmarks with a metric scale)
+  // NOTE: the buffer is always created, but it is only used if the depth stream is enabled
+  _depth_buffer = std::make_shared<ov_core::DepthBuffer>();
+
+  updaterSLAM = std::make_shared<UpdaterSLAM>(params.slam_options, params.aruco_options, params.featinit_options, _depth_buffer,
+                                              params.use_depth_for_slam, params.depth_max_range, params.depth_min_valid);
 
   // If we are using zero velocity updates, then create the updater
   if (params.try_zupt) {
@@ -301,6 +307,62 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
       propagator->clean_old_imu_measurements(message.timestamp + state->_calib_dt_CAMtoIMU->value()(0) - 0.10);
       updaterZUPT->clean_old_imu_measurements(message.timestamp + state->_calib_dt_CAMtoIMU->value()(0) - 0.10);
       propagator->invalidate_cache();
+
+      // The zero-velocity path skips do_feature_propagate_update() entirely, so
+      // timelastupdate would stay at -1 forever while the rig is stationary.
+      // initialized() requires timelastupdate != -1, and without it the
+      // visualizer never publishes pose/path/odometry output. The state HAS
+      // been updated here (by the zero-velocity measurement), so record it.
+      timelastupdate = message.timestamp;
+
+      // Landmark creation on the zero-velocity path, RATE-LIMITED to 1 Hz.
+      // NOTE: the ZUPT update path never augments clones (it only EKF-updates
+      // and moves the state time), so without an explicit clone the tracks have
+      // no clone-bearing anchor and nothing can initialize while stationary.
+      // But augmenting + marginalizing EVERY frame while stationary churns the
+      // clone covariance block (consecutive clones are nearly identical when
+      // static, so the repeated augment/marginalize degrades it numerically
+      // over thousands of frames until the covariance explodes), so we only
+      // pay that cost when there is actual landmark room and candidates.
+      if (message.timestamp - zupt_slam_last >= 1.0 && updaterSLAM != nullptr &&
+          state->_options.max_slam_features > 0 &&
+          message.timestamp - startup_time >= params.dt_slam_delay &&
+          (int)state->_features_SLAM.size() < state->_options.max_slam_features) {
+        // Max-track features tracked in the current frame. NOTE: this cannot use
+        // state->margtimestep() like the normal path does - that value is only
+        // meaningful once the normal path has been rotating the clone window.
+        std::vector<std::shared_ptr<Feature>> feats_zupt_slam;
+        auto feats_now_zupt = trackFEATS->get_feature_database()->features_containing(state->_timestamp, false, true);
+        for (const auto &feat : feats_now_zupt) {
+          bool reached_max = false;
+          for (const auto &cams : feat->timestamps) {
+            if ((int)cams.second.size() > state->_options.max_clone_size) {
+              reached_max = true;
+              break;
+            }
+          }
+          if (reached_max)
+            feats_zupt_slam.push_back(feat);
+        }
+        // Keep at most the room we have in the state (newest tracks, like upstream)
+        int room = state->_options.max_slam_features - (int)state->_features_SLAM.size();
+        if ((int)feats_zupt_slam.size() > room)
+          feats_zupt_slam.erase(feats_zupt_slam.begin(), feats_zupt_slam.end() - room);
+        if (!feats_zupt_slam.empty()) {
+          // Augment a clone at the current frame so features tracked in THIS
+          // frame have a valid anchor pose and a fresh depth image for metric
+          // seeding. The rig is stationary here, so the gyro-rate term of the
+          // augmentation is zero.
+          StateHelper::augment_clone(state, Eigen::Matrix<double, 3, 1>::Zero());
+          PRINT_INFO(GREEN "[ZUPT-SLAM]: delayed init with %d max-track candidates\n" RESET, (int)feats_zupt_slam.size());
+          updaterSLAM->delayed_init(state, feats_zupt_slam);
+          // Keep the clone window bounded (the pruning in
+          // do_feature_propagate_update does not run on this path).
+          // NOTE: safe for GLOBAL_3D landmarks, which do not anchor on a clone.
+          StateHelper::marginalize_old_clone(state);
+          zupt_slam_last = message.timestamp;
+        }
+      }
       return;
     }
   }

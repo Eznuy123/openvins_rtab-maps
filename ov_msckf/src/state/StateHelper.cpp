@@ -163,6 +163,16 @@ void StateHelper::EKFUpdate(std::shared_ptr<State> state, const std::vector<std:
   // Eigen::MatrixXd K = M_a * S.inverse();
 
   // Update Covariance
+  // DEBUG (2026-11-27): capture the PRIOR covariance health before applying
+  // the update, so the negative-diagonal dump can tell whether the covariance
+  // was already sick before this call.
+  Eigen::VectorXd dbg_pre_diag = state->_Cov.diagonal();
+  int dbg_pre_neg = 0;
+  for (int i = 0; i < dbg_pre_diag.rows(); i++) {
+    if (dbg_pre_diag(i) < 0.0) {
+      dbg_pre_neg++;
+    }
+  }
   state->_Cov.triangularView<Eigen::Upper>() -= K * M_a.transpose();
   state->_Cov = state->_Cov.selfadjointView<Eigen::Upper>();
   // Cov -= K * M_a.transpose();
@@ -178,6 +188,13 @@ void StateHelper::EKFUpdate(std::shared_ptr<State> state, const std::vector<std:
     }
   }
   if (found_neg) {
+    // DEBUG (2026-11-27): dump the update inputs before dying, so we can tell
+    // whether the covariance was poisoned by a garbage update (res/H non-finite
+    // or huge) or was already corrupted before this call (inputs sane).
+    PRINT_ERROR(
+        "StateHelper::EKFUpdate() - ABORT DUMP: PRE-P neg=%d max=%.4g finite=%d | res norm=%.4g max=%.4g finite=%d | H %dx%d max=%.4g finite=%d | R(0,0)=%.4g\n",
+        dbg_pre_neg, dbg_pre_diag.cwiseAbs().maxCoeff(), (int)dbg_pre_diag.allFinite(), res.norm(), res.cwiseAbs().maxCoeff(),
+        (int)res.allFinite(), H.rows(), H.cols(), H.cwiseAbs().maxCoeff(), (int)H.allFinite(), R(0, 0));
     std::exit(EXIT_FAILURE);
   }
 

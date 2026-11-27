@@ -192,6 +192,31 @@ void ROS1Visualizer::setup_subscribers(std::shared_ptr<ov_core::YamlParser> pars
       PRINT_INFO("subscribing to cam (mono): %s\n", cam_topic.c_str());
     }
   }
+
+  // Depth stream (optional). This is used to seed the in-state SLAM landmarks with a
+  // metric scale. The image is expected to be aligned to the colour camera frame.
+  if (_app->get_params().use_depth_for_slam) {
+    std::string depth_topic = _app->get_params().depth_topic;
+    _nh->param<std::string>("topic_depth", depth_topic, depth_topic);
+    sub_depth = _nh->subscribe(depth_topic, 10, &ROS1Visualizer::callback_depth, this);
+    PRINT_INFO("subscribing to depth: %s\n", depth_topic.c_str());
+  }
+}
+
+void ROS1Visualizer::callback_depth(const sensor_msgs::ImageConstPtr &msg) {
+
+  // Convert the depth image (16UC1 in mm is what the RealSense driver publishes)
+  cv_bridge::CvImageConstPtr cv_ptr;
+  try {
+    cv_ptr = cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::TYPE_16UC1);
+  } catch (cv_bridge::Exception &e) {
+    PRINT_ERROR("cv_bridge exception: %s", e.what());
+    return;
+  }
+
+  // Add it to the buffer of depth images
+  double timestamp = msg->header.stamp.toSec();
+  _app->get_depth_buffer()->add(timestamp, cv_ptr->image);
 }
 
 void ROS1Visualizer::visualize() {

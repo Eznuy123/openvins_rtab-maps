@@ -32,6 +32,7 @@
 #include <string>
 
 #include "VioManagerOptions.h"
+#include "utils/depth_buffer.h"
 
 namespace ov_core {
 struct ImuData;
@@ -115,6 +116,9 @@ public:
 
   /// Returns 3d SLAM features in the global frame
   std::vector<Eigen::Vector3d> get_features_SLAM();
+
+  /// Returns the buffer of depth images (null if no depth stream is used)
+  std::shared_ptr<ov_core::DepthBuffer> get_depth_buffer() { return _depth_buffer; }
 
   /// Returns 3d ARUCO features in the global frame
   std::vector<Eigen::Vector3d> get_features_ARUCO();
@@ -202,6 +206,14 @@ protected:
 
   /// Our SLAM/ARUCO feature updater
   std::shared_ptr<UpdaterSLAM> updaterSLAM;
+
+  /// Buffer of depth images used to seed the SLAM landmarks with a metric scale
+  std::shared_ptr<ov_core::DepthBuffer> _depth_buffer;
+
+  /// Last camera timestamp at which we ran the zero-velocity-path landmark
+  /// initialization (rate-limited to 1 Hz to avoid churning the clone
+  /// covariance while stationary)
+  double zupt_slam_last = 0.0;
 
   /// Our zero velocity tracker
   std::shared_ptr<UpdaterZeroVelocity> updaterZUPT;

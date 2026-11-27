@@ -79,6 +79,18 @@ struct VioManagerOptions {
   /// Delay, in seconds, that we should wait from init before we start estimating SLAM features
   double dt_slam_delay = 2.0;
 
+  /// If we should use an external depth stream to seed the in-state SLAM landmarks with a metric scale
+  bool use_depth_for_slam = false;
+
+  /// Topic of the depth image which is aligned to the colour camera frame
+  std::string depth_topic = "/camera/aligned_depth_to_color/image_raw";
+
+  /// Max depth [m] we will trust when seeding a SLAM landmark
+  double depth_max_range = 8.0;
+
+  /// Min depth [m] we will trust when seeding a SLAM landmark
+  double depth_min_valid = 0.2;
+
   /// If we should try to use zero velocity update
   bool try_zupt = false;
 
@@ -112,6 +124,11 @@ struct VioManagerOptions {
     init_options.print_and_load(parser);
     if (parser != nullptr) {
       parser->parse_config("dt_slam_delay", dt_slam_delay);
+      // NOTE: these are optional so that the existing configs keep working
+      parser->parse_config("use_depth_for_slam", use_depth_for_slam, false);
+      parser->parse_config("depth_topic", depth_topic, false);
+      parser->parse_config("depth_max_range", depth_max_range, false);
+      parser->parse_config("depth_min_valid", depth_min_valid, false);
       parser->parse_config("try_zupt", try_zupt);
       parser->parse_config("zupt_max_velocity", zupt_max_velocity);
       parser->parse_config("zupt_noise_multiplier", zupt_noise_multiplier);
@@ -121,6 +138,10 @@ struct VioManagerOptions {
       parser->parse_config("record_timing_filepath", record_timing_filepath);
     }
     PRINT_DEBUG("  - dt_slam_delay: %.1f\n", dt_slam_delay);
+    PRINT_DEBUG("  - use depth for slam?: %d\n", (int)use_depth_for_slam);
+    PRINT_DEBUG("  - depth topic: %s\n", depth_topic.c_str());
+    PRINT_DEBUG("  - depth max range: %.2f\n", depth_max_range);
+    PRINT_DEBUG("  - depth min valid: %.2f\n", depth_min_valid);
     PRINT_DEBUG("  - zero_velocity_update: %d\n", try_zupt);
     PRINT_DEBUG("  - zupt_max_velocity: %.2f\n", zupt_max_velocity);
     PRINT_DEBUG("  - zupt_noise_multiplier: %.2f\n", zupt_noise_multiplier);

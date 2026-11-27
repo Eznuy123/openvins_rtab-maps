@@ -1,0 +1,58 @@
+%YAML:1.0
+
+# ==================================================================
+# Intel RealSense D435 - colour camera (cam0) at 848x480 @ 30 fps
+# ==================================================================
+# The OpenVINS estimator consumes the COLOUR stream only.
+# The aligned depth stream is consumed separately as a metric-scale prior for
+# the in-state SLAM landmarks (see estimator_config.yaml -> use_depth_for_slam).
+cam0:
+  # Transform from the camera frame to the IMU frame.
+  #   R_CtoI : camera axes (x right, y down, z forward) -> IMU axes (x fwd, y left, z up)
+  #   p_CinI : position of the camera origin expressed in the IMU frame [m]
+  #
+  # From the bracket in Documents/d435_ig1_bracket (camera rear on the OUTER
+  # face of the short wall, optical axis pointing away from the plate) and the
+  # LPMS-IG1 drawing (51 x 45 x 24 mm body, 45 x 39 mm holes).
+  #
+  # The IMU frame here is the body frame the driver publishes AFTER
+  # imu_frame_rotation_rpy: x along the camera view (outward), y to the
+  # camera's left, z up. The sticker orientation is not on the drawing, so
+  # that rotation still has to be measured. The 4-hole pattern is symmetric,
+  # so which way the connector faces only changes this yaw.
+  #
+  # Translation uses the housing center as the IMU origin (the die location
+  # is not published; expect up to ~12 mm). Colour optical center is the
+  # nominal D435 one: 20.75 mm forward of the rear face, 12.5 mm above the
+  # camera bottom, 2.5 mm to the camera's left of the width centerline
+  # (left imager 17.5 mm off center, colour 15 mm back toward the right imager).
+  # Result: camera is 80.75 mm in front of the IMU, 2.5 mm to its left, 0.5 mm above.
+  T_imu_cam:
+    - [ 0.0,  0.0, 1.0,  0.08075 ]
+    - [ -1.0, 0.0, 0.0,  0.00250 ]
+    - [ 0.0, -1.0, 0.0,  0.00050 ]
+    - [ 0.0,  0.0, 0.0,  1.00 ]
+
+  camera_model: pinhole
+  distortion_model: radtan
+  # !! PLACEHOLDER !!  The D435 factory distortion is small but non-zero.
+  # Fill these in from the live color CameraInfo (see scripts/update_intrinsics.py).
+  distortion_coeffs: [ 0.00000000, 0.00000000, 0.00000000, 0.00000000 ]
+
+  # !! PLACEHOLDER !!  Derived from the nominal 87deg x 58deg FOV at 848x480.
+  # Replace with the values reported by the color CameraInfo:
+  #   ros2 topic echo /camera/camera/color/camera_info --once
+  # or run  ros2 run ov_msckf update_intrinsics.py
+  intrinsics: [ 605.1360, 603.8401, 431.9304, 251.4613 ]  # fu, fv, cu, cv
+
+  resolution: [ 848, 480 ]
+
+  # Colour image of the D435. realsense2_camera 4.x publishes under
+  # /<camera_namespace>/<camera_name>/..., and the launch file pins both to "camera".
+  rostopic: "/camera/camera/color/image_raw"
+
+  # Optional initial guess for the camera<->IMU time offset [s].
+  # The openzen driver stamps IMU samples with the sensor clock (see
+  # use_sensor_timestamp) while the RealSense uses the ROS clock, so a small
+  # residual offset is expected. Leave at 0 and let the estimator refine it.
+  timeshift_cam_imu: 0.0

@@ -1,0 +1,142 @@
+%YAML:1.0 # need to specify the file type at the top!
+
+verbosity: "INFO" # ALL, DEBUG, INFO, WARNING, ERROR, SILENT
+
+use_fej: true # if first-estimate Jacobians should be used (enable for good consistency)
+integration: "rk4" # discrete, rk4, analytical
+use_stereo: false # only one camera (the D435 colour stream) is used
+max_cameras: 1 # 1 = mono
+
+# NOTE (2026-11-27): online calibration is DISABLED. During long stationary
+# periods (with ZUPT) these states are weakly observable and drifted to
+# unphysical values (intrinsics 605 -> 610, distortion 0 -> 0.05, cam-imu
+# translation 80 mm -> -75 mm), which made the trajectory diverge once the rig
+# moved. We now rely on: the write-back intrinsics (from the live CameraInfo),
+# the bracket-derived extrinsics, and the min-delay sensor-clock mapping.
+# Re-enable only for a dedicated motion calibration session.
+calib_cam_extrinsics: false
+calib_cam_intrinsics: false
+calib_cam_timeoffset: false # stamps are host-clock synced (min-delay filter); residual offset is sub-frame
+calib_imu_intrinsics: false # the LPMS-IG1 gyro is too noisy for stable online estimation
+calib_imu_g_sensitivity: false
+
+max_clones: 11 # sliding window length
+max_slam: 50 # number of in-state SLAM landmarks
+max_slam_in_update: 25 # batch size of the sequential SLAM updates
+max_msckf_in_update: 40 # MSCKF features used per update
+dt_slam_delay: 1 # delay before a new SLAM landmark is initialised
+
+gravity_mag: 9.81
+
+feat_rep_msckf: "GLOBAL_3D"
+feat_rep_slam: "GLOBAL_3D"
+feat_rep_aruco: "GLOBAL_3D"
+
+# ==================================================================
+# Metric depth prior from the D435 (aligned to the colour frame)
+# ==================================================================
+# When enabled, new SLAM landmarks are seeded from the depth image instead of
+# being triangulated. This gives the in-state map an absolute metric scale
+# right away and lets landmarks be created even when the platform is stationary.
+use_depth_for_slam: true
+depth_topic: "/camera/camera/aligned_depth_to_color/image_raw"
+depth_max_range: 8.0 # [m] depth values beyond this are rejected
+depth_min_valid: 0.2 # [m] depth values below this are rejected
+
+# ==================================================================
+# Zero velocity update
+# ==================================================================
+try_zupt: true # the rig is usually sitting still at startup
+zupt_chi2_multipler: 1 # 0 = only use the disparity check
+zupt_max_velocity: 0.1
+zupt_noise_multiplier: 10
+zupt_max_disparity: 0.5 # [px] mean image motion below this counts as stationary
+# NOTE (2026-11-27): was 1.5 - too generous for hand-held use: slow pickup motion
+# (~1 px/frame) still passed the stationary test, so the zero-velocity update
+# kept forcing a moving rig to "static", the clone covariance exploded
+# (negative diagonals ~-1e16) and the estimator segfaulted. 0.5 px makes the
+# onset of hand motion get rejected immediately and the normal VIO path take over.
+zupt_only_at_beginning: false # re-engage ZUPT whenever the rig rests, so hand-held use self-recovers
+# NOTE (2026-11-27): was true - after ANY motion the zero-velocity update was
+# disabled forever, so a hand-motion excursion that blew the velocity estimate
+# kept integrating linearly at ~3 m/s with no way back (the pose flew 200+ m
+# away from the landmark map and every visual update got chi2-rejected). With
+# false, putting the rig down re-anchors the velocity and stops the flight.
+
+# ==================================================================
+# ==================================================================
+
+init_window_time: 2.0 # seconds of data used for initialization
+init_imu_thresh: 1.5 # accelerometer variance threshold used to detect a "jerk"
+init_max_disparity: 10.0 # max disparity to still consider the platform stationary
+init_max_features: 50 # features tracked while initializing
+
+init_dyn_use: false # static (IMU only) initialization is the robust default
+init_dyn_mle_opt_calib: false
+init_dyn_mle_max_iter: 50
+init_dyn_mle_max_time: 0.05
+init_dyn_mle_max_threads: 6
+init_dyn_num_pose: 6
+init_dyn_min_deg: 10.0
+
+init_dyn_inflation_ori: 10
+init_dyn_inflation_vel: 100
+init_dyn_inflation_bg: 10
+init_dyn_inflation_ba: 100
+init_dyn_min_rec_cond: 1e-12
+
+init_dyn_bias_g: [ 0.0, 0.0, 0.0 ]
+init_dyn_bias_a: [ 0.0, 0.0, 0.0 ]
+
+# ==================================================================
+# ==================================================================
+
+record_timing_information: true
+record_timing_filepath: "/tmp/ov_d435_lpms_timing.txt"
+
+# NOTE: save_total_state and the filepath_* keys below are read as ROS *node
+# parameters* by the visualizer, NOT from this yaml file - editing them here
+# has no effect (pass them as node parameters or in the launch file instead).
+save_total_state: false
+filepath_est: "/tmp/ov_d435_lpms_estimate.txt"
+filepath_std: "/tmp/ov_d435_lpms_std.txt"
+filepath_gt: "/tmp/ov_d435_lpms_gt.txt"
+
+# ==================================================================
+# ==================================================================
+
+# front-end feature tracking
+use_klt: true
+num_pts: 200 # number of points per camera
+fast_threshold: 20
+grid_x: 5
+grid_y: 5
+min_px_dist: 15
+knn_ratio: 0.70
+track_frequency: 30.0 # matches the 30 fps of the D435
+downsample_cameras: false
+num_opencv_threads: 4 # -1: auto, 0-1: serial, >1: number of threads
+histogram_method: "HISTOGRAM" # NONE, HISTOGRAM, CLAHE
+
+# aruco tag tracker
+use_aruco: false
+num_aruco: 1024
+downsize_aruco: true
+
+# ==================================================================
+# ==================================================================
+
+# camera noises and chi-squared threshold multipliers
+up_msckf_sigma_px: 1.5
+up_msckf_chi2_multipler: 2
+up_slam_sigma_px: 1.5
+up_slam_chi2_multipler: 2
+up_aruco_sigma_px: 1
+up_aruco_chi2_multipler: 1
+
+# masks for our images
+use_mask: false
+
+# imu and camera spacial-temporal calibration
+relative_config_imu: "kalibr_imu_chain.yaml"
+relative_config_imucam: "kalibr_imucam_chain.yaml"
